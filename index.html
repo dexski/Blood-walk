@@ -1,0 +1,736 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Lantern causeway</title>
+<meta name="claude:search" content="An endless first-person walk across a still lake of blood at night, in real-time 3D. A lit stone causeway leads between rows of tall black crosses toward a vast luminous ring on the horizon, with skeletal hands reaching out of the blood, drifting embers, stars and mirror reflections. Move the pointer to look, hold to walk faster, optional ambient sound. Similar to a walking simulator or ambient 3D screensaver.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Layout: one full-bleed WebGL canvas; a quiet HUD pinned to the bottom edge.
+   Palette: ink night, lake teal, lantern amber, ring cream, mist cyan. Single committed dark look. */
+:root {
+  --ink: #04090d;
+  --lake: #0b242b;
+  --amber: #ff4d3d;
+  --cream: #f6ead2;
+  --mist: #8fe3dc;
+  --dim: rgba(246, 234, 210, 0.62);
+  --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --sans: "Instrument Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; overflow: hidden; }
+body {
+  background: var(--ink);
+  color: var(--cream);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.vig {
+  position: fixed; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 52%, transparent 52%, rgba(2, 6, 9, 0.7) 100%),
+    linear-gradient(to top, rgba(2, 6, 9, 0.75), transparent 26%);
+}
+.fade { position: fixed; inset: 0; background: var(--ink); pointer-events: none; animation: lift 3.2s ease-out 0.2s forwards; }
+@keyframes lift { to { opacity: 0; visibility: hidden; } }
+.hud {
+  position: fixed; inset: 0; pointer-events: none;
+  display: flex; justify-content: flex-end; align-items: flex-start;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+button {
+  pointer-events: auto; cursor: pointer;
+  font: 400 0.72rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--cream); background: rgba(4, 9, 13, 0.45);
+  border: 1px solid rgba(246, 234, 210, 0.28); border-radius: 999px;
+  padding: 0.7rem 1.05rem; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+button:hover { border-color: var(--amber); color: var(--amber); }
+button:focus-visible { outline: 2px solid var(--mist); outline-offset: 3px; }
+#nogl { position: fixed; inset: 0; display: grid; place-items: center; padding: 2rem; text-align: center; font: 400 1.4rem/1.4 var(--serif); }
+@media (max-width: 520px) { button { padding: 0.65rem 0.95rem; } }
+</style>
+
+<canvas id="stage" aria-label="A slow first-person walk along a lit causeway across a lake of blood toward a glowing ring" role="img"></canvas>
+<div class="vig"></div>
+<div class="fade"></div>
+<div class="hud">
+  <button id="snd" type="button" aria-pressed="false">Sound off</button>
+</div>
+<div id="nogl" hidden>This scene needs WebGL, which this browser or device has turned off.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var nogl = document.getElementById('nogl');
+  if (!window.THREE) { nogl.hidden = false; return; }
+
+  var canvas = document.getElementById('stage');
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
+  } catch (e) { nogl.hidden = false; return; }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x04090d, 1);
+
+  var scene = new THREE.Scene();
+  var camera = new THREE.PerspectiveCamera(62, 1, 0.1, 3200);
+
+  var FOG = new THREE.Color(0x1c0609);
+  var DENS = 0.0028;
+  var U = { uTime: { value: 0 }, uFog: { value: FOG }, uDensity: { value: DENS } };
+  var PX = { value: 800 };
+  var RING_DIST = 520, RING_Y = 70;
+
+  function rng(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var rand = rng(20261216);
+
+  /* ---------- Sky: gradient, haze toward the ring, stars, faint aurora (mirrored about the horizon) ---------- */
+  var sky = new THREE.Mesh(
+    new THREE.SphereGeometry(1500, 32, 16),
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uHorizon: { value: FOG } },
+      side: THREE.BackSide, depthWrite: false, depthTest: false,
+      vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: [
+        'uniform float uTime; uniform vec3 uHorizon; varying vec3 vDir;',
+        'float hash(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }',
+        'void main(){',
+        '  vec3 d = normalize(vDir);',
+        '  float h = abs(d.y);',
+        '  vec3 dm = vec3(d.x, h, d.z);',
+        '  vec3 zenith = vec3(0.014,0.004,0.010);',
+        '  vec3 mid = vec3(0.13,0.018,0.034);',
+        '  vec3 col = mix(uHorizon, mid, smoothstep(0.0,0.16,h));',
+        '  col = mix(col, zenith, smoothstep(0.08,0.75,h));',
+        '  float toward = max(dot(normalize(vec2(d.x,d.z)+1e-5), vec2(0.0,-1.0)), 0.0);',
+        '  col += vec3(0.90,0.16,0.08) * pow(toward,5.0) * exp(-h*7.0) * 0.42;',
+        '  float band = sin(dm.x*3.1 + uTime*0.04 + sin(dm.z*2.3 + uTime*0.06)*1.6);',
+        '  band = smoothstep(0.55,1.0,band);',
+        '  float amask = smoothstep(0.14,0.34,h) * (1.0 - smoothstep(0.45,0.85,h));',
+        '  col += vec3(0.34,0.03,0.09) * band * amask * 0.30;',
+        '  vec3 sp = dm * 240.0;',
+        '  vec3 id = floor(sp);',
+        '  float r = hash(id);',
+        '  vec3 f = fract(sp) - 0.5;',
+        '  float star = step(0.9965, r) * smoothstep(0.36, 0.0, length(f));',
+        '  float tw = 0.6 + 0.4*sin(uTime*1.8 + r*80.0);',
+        '  vec3 tint = mix(vec3(1.0,0.82,0.78), vec3(1.0,0.66,0.5), hash(id+7.0));',
+        '  col += tint * star * tw * smoothstep(0.03,0.3,h) * 1.1;',
+        '  gl_FragColor = vec4(col,1.0);',
+        '}'
+      ].join('\n')
+    })
+  );
+  sky.renderOrder = -10; sky.frustumCulled = false;
+  scene.add(sky);
+
+  /* ---------- Water: ripples, fresnel, glitter lane under the ring; translucent so mirrored objects show ---------- */
+  var waterGeo = new THREE.PlaneGeometry(4000, 4000); waterGeo.rotateX(-Math.PI / 2);
+  var water = new THREE.Mesh(waterGeo, new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uFog: U.uFog, uDensity: U.uDensity, uRing: { value: new THREE.Vector3(0, RING_Y, -RING_DIST) } },
+    transparent: true,
+    vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: [
+      'uniform float uTime, uDensity; uniform vec3 uFog, uRing; varying vec3 vW;',
+      'float h21(vec2 q){ return fract(sin(dot(q, vec2(127.1,311.7)))*43758.5453); }',
+      'float vn(vec2 q){ vec2 i = floor(q); vec2 f = fract(q); f = f*f*(3.0-2.0*f);',
+      '  return mix(mix(h21(i), h21(i+vec2(1.0,0.0)), f.x), mix(h21(i+vec2(0.0,1.0)), h21(i+vec2(1.0,1.0)), f.x), f.y); }',
+      'void main(){',
+      '  vec3 toCam = cameraPosition - vW;',
+      '  float dist = length(toCam);',
+      '  vec3 V = toCam / dist;',
+      '  vec2 p = vW.xz; float t = uTime;',
+      '  float a1 = p.x*0.22 + t*0.28, a2 = p.y*0.27 - t*0.21, a3 = p.x*0.17 + p.y*0.24 + t*0.16, a4 = p.x*0.9 - p.y*0.7 + t*0.5;',
+      '  float rip = (sin(a1) + sin(a2) + sin(a3))/3.0;',
+      '  float dx = (0.22*cos(a1) + 0.17*cos(a3))/3.0 + 0.05*cos(a4);',
+      '  float dz = (0.27*cos(a2) + 0.24*cos(a3))/3.0 - 0.04*cos(a4);',
+      '  float amp = 0.55/(1.0 + dist*0.012);',
+      '  vec3 N = normalize(vec3(-dx*amp, 1.0, -dz*amp));',
+      '  float cosv = clamp(dot(N, V), 0.0, 1.0);',
+      '  float F = 0.03 + 0.97*pow(1.0 - cosv, 5.0);',
+      '  vec3 Rv = reflect(-V, N);',
+      '  float ry = max(Rv.y, 0.0);',
+      '  vec3 env = mix(uFog, vec3(0.13,0.018,0.034), smoothstep(0.0, 0.16, ry));',
+      '  env = mix(env, vec3(0.014,0.004,0.010), smoothstep(0.08, 0.75, ry));',
+      '  float toward = max(dot(normalize(Rv.xz + 1e-5), vec2(0.0,-1.0)), 0.0);',
+      '  env += vec3(0.90,0.16,0.08) * pow(toward, 5.0) * exp(-ry*7.0) * 0.42;',
+      '  vec3 rr = vec3(0.0);',
+      '  if (Rv.z < -0.002 && Rv.y > 0.0) {',
+      '    float tt = (uRing.z - vW.z)/Rv.z;',
+      '    vec2 q = vec2(vW.x + Rv.x*tt - uRing.x, vW.y + Rv.y*tt - uRing.y);',
+      '    float rd = length(q) - 150.0;',
+      '    float sg = 0.8 + tt*0.0055;',
+      '    float uc = rd/sg;',
+      '    float core = exp(-uc*uc) * min(1.0, 1.28/sg);',
+      '    float uh = rd/9.0, ug = rd/34.0;',
+      '    float halo = exp(-uh*uh)*0.5 + exp(-ug*ug)*0.18;',
+      '    float u2 = (rd + 21.0)/(0.5 + tt*0.004), u3 = (rd + 42.0)/(0.4 + tt*0.004);',
+      '    float inr = exp(-u2*u2)*0.5 + exp(-u3*u3)*0.35;',
+      '    rr = vec3(1.0,0.88,0.78)*core*1.3 + vec3(1.0,0.20,0.10)*halo*0.8 + vec3(0.95,0.42,0.42)*inr*0.5;',
+      '  }',
+      '  float mott = vn(p*0.045 + t*0.01)*0.65 + vn(p*0.2 - t*0.02)*0.35;',
+      '  vec3 body = vec3(0.060,0.003,0.006)*(0.55 + 0.9*mott);',
+      '  float subs = exp(-dist*0.035);',
+      '  body += vec3(0.28,0.018,0.028)*subs*(0.5 + 0.5*rip)*0.35;',
+      '  float ex = abs(vW.x) - 2.3;',
+      '  float men = exp(-(ex/0.09)*(ex/0.09));',
+      '  float lap = smoothstep(1.6, 0.0, ex) * step(0.0, ex) * (0.5 + 0.5*sin(ex*13.0 - t*1.5 + rip*2.0));',
+      '  vec3 col = body*(1.0 - 0.6*F) + env*F*0.9 + rr*F;',
+      '  col += vec3(0.85,0.07,0.05)*men*0.55 + vec3(0.35,0.02,0.03)*lap*0.22;',
+      '  float lx = vW.x/(3.0 + dist*0.045);',
+      '  float rs = 0.5 + 0.5*rip;',
+      '  float glit = exp(-lx*lx) * F * smoothstep(40.0, 300.0, dist) * rs*rs;',
+      '  col += vec3(1.0,0.42,0.28) * glit * 0.9;',
+      '  float alpha = mix(0.96, 0.40, F);',
+      '  alpha = min(1.0, alpha + men*0.4 + lap*0.2);',
+      '  float f = 1.0 - exp(-pow(dist*uDensity, 2.0));',
+      '  col = mix(col, uFog, f*0.8);',
+      '  gl_FragColor = vec4(col, alpha);',
+      '}'
+    ].join('\n')
+  }));
+  water.renderOrder = 1; water.frustumCulled = false;
+  scene.add(water);
+
+  /* ---------- Causeway: dark slabs with amber edge lines leading to the ring ---------- */
+  var cwGeo = new THREE.PlaneGeometry(4.6, 1600); cwGeo.rotateX(-Math.PI / 2);
+  var causeway = new THREE.Mesh(cwGeo, new THREE.ShaderMaterial({
+    uniforms: { uFog: U.uFog, uDensity: U.uDensity },
+    extensions: { derivatives: true },
+    vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: [
+      '#extension GL_OES_standard_derivatives : enable',
+      'uniform float uDensity; uniform vec3 uFog; varying vec3 vW;',
+      'void main(){',
+      '  float dist = length(cameraPosition - vW);',
+      '  float ax = abs(vW.x);',
+      '  float aa = max(0.05, fwidth(ax)*1.5);',
+      '  float edge = 1.0 - smoothstep(0.0, aa, abs(ax - 2.05));',
+      '  float sz = fract(vW.z/5.0);',
+      '  float seam = 1.0 - smoothstep(0.0, max(0.04, fwidth(vW.z)*0.08), abs(sz - 0.5));',
+      '  float dash = (1.0 - smoothstep(0.0, aa, ax)) * step(0.5, fract(vW.z/2.5));',
+      '  vec3 col = vec3(0.012,0.008,0.009);',
+      '  col += vec3(0.95,0.14,0.08) * edge * 1.2;',
+      '  col += vec3(0.14,0.02,0.03) * seam * step(ax, 2.05);',
+      '  col += vec3(0.85,0.22,0.18) * dash * 0.22;',
+      '  float f = 1.0 - exp(-pow(dist*uDensity, 2.0));',
+      '  col = mix(col, uFog, f);',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n')
+  }));
+  causeway.position.y = 0.04; causeway.frustumCulled = false;
+  scene.add(causeway);
+
+  /* ---------- Stone crosses (beveled body + mirrored copy under the water) ---------- */
+  function boxG(w, h, d, x, y, z) { var g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); return g; }
+  function mergeGeos(list) {
+    var pos = [], nor = [];
+    list.forEach(function (g0) {
+      var g = g0.index ? g0.toNonIndexed() : g0;
+      var p = g.attributes.position.array, n = g.attributes.normal.array;
+      for (var s = 0; s < p.length; s++) { pos.push(p[s]); nor.push(n[s]); }
+    });
+    var m = new THREE.BufferGeometry();
+    m.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    m.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return m;
+  }
+  /* Latin cross, unit height: post 0.07 thick, arms span 0.46 at 72% height, chamfered edges, two-step plinth */
+  var crossShape = new THREE.Shape();
+  [[-0.03, 0.055], [0.03, 0.055], [0.03, 0.69], [0.225, 0.69], [0.225, 0.75], [0.03, 0.75],
+   [0.03, 0.995], [-0.03, 0.995], [-0.03, 0.75], [-0.225, 0.75], [-0.225, 0.69], [-0.03, 0.69]
+  ].forEach(function (p, n) { if (n === 0) crossShape.moveTo(p[0], p[1]); else crossShape.lineTo(p[0], p[1]); });
+  crossShape.closePath();
+  var crossBody = new THREE.ExtrudeGeometry(crossShape, { depth: 0.06, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 2, curveSegments: 1, steps: 1 });
+  crossBody.translate(0, 0, -0.03);
+  var obGeo = mergeGeos([crossBody, boxG(0.14, 0.03, 0.14, 0, 0.015, 0), boxG(0.105, 0.02, 0.105, 0, 0.04, 0)]);
+  function obMat(mirror) {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uFog: U.uFog, uDensity: U.uDensity, uMirror: { value: mirror } },
+      side: THREE.DoubleSide,
+      vertexShader: [
+        'varying vec3 vL; varying vec3 vNl; varying vec3 vW; varying vec3 vN; varying vec3 vV; varying vec3 vNW;',
+        'void main(){',
+        '  vL = position; vNl = normal; vNW = normalize(mat3(modelMatrix) * normal);',
+        '  vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz;',
+        '  vec4 mv = viewMatrix * w;',
+        '  vN = normalize(normalMatrix * normal);',
+        '  vV = normalize(-(modelViewMatrix * vec4(position,1.0)).xyz);',
+        '  gl_Position = projectionMatrix * mv;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform float uTime, uDensity, uMirror; uniform vec3 uFog;',
+        'varying vec3 vL; varying vec3 vNl; varying vec3 vW; varying vec3 vN; varying vec3 vV; varying vec3 vNW;',
+        'float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }',
+        'float vn(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f*f*(3.0-2.0*f);',
+        '  return mix(mix(h21(i), h21(i+vec2(1.0,0.0)), f.x), mix(h21(i+vec2(0.0,1.0)), h21(i+vec2(1.0,1.0)), f.x), f.y); }',
+        'void main(){',
+        '  vec3 an = abs(vNl);',
+        '  float y = vL.y;',
+        '  float streak = vn(vec2((vL.x + vL.z)*160.0, vL.y*5.0));',
+        '  float nz = vn(vec2(vW.x + vW.z, abs(vW.y))*0.9)*0.6 + vn(vec2(vW.x - vW.z, abs(vW.y))*3.1)*0.4;',
+        '  vec3 stone = mix(vec3(0.004,0.004,0.005), vec3(0.021,0.018,0.019), nz) * (0.75 + 0.5*streak);',
+        '  stone *= 0.5 + 0.5*smoothstep(0.0, 0.22, y);',
+        '  float ringL = max(dot(normalize(vNW), normalize(vec3(0.0,0.15,-1.0))), 0.0);',
+        '  float skyL = max(vNW.y, 0.0);',
+        '  vec3 col = stone*(1.0 + ringL*1.2) + vec3(0.55,0.08,0.07)*ringL*0.05 + vec3(0.30,0.04,0.05)*skyL*0.03;',
+        '  float rim = pow(max(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0), 2.4);',
+        '  float bev = smoothstep(0.02, 0.35, 1.0 - max(an.x, max(an.y, an.z)));',
+        '  vec3 amber = vec3(0.75,0.07,0.05);',
+        '  col += amber * (rim*0.22 + bev*0.30) * (0.2 + 0.8*y);',
+        '  float stain = smoothstep(3.5, 0.0, max(vW.y, 0.0)) * step(0.0, vW.y) * (0.55 + 0.45*streak);',
+        '  col += vec3(0.26,0.010,0.016) * stain * 0.5;',
+        '  float wet = smoothstep(1.2, 0.0, max(vW.y, 0.0)) * (0.5 + 0.5*sin(vW.x*6.0 + vW.z*5.0 + uTime*1.3));',
+        '  col += vec3(0.50,0.03,0.04) * wet * 0.10 * step(0.0, vW.y);',
+        '  if (uMirror > 0.5) { col *= uMirror * exp(min(vW.y,0.0)*0.03); }',
+        '  float dist = length(cameraPosition - vW);',
+        '  float f = 1.0 - exp(-pow(dist*uDensity, 2.0));',
+        '  col = mix(col, uFog, f);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '}'
+      ].join('\n')
+    });
+  }
+  var matBody = obMat(0.0), matMirror = obMat(2.0);
+
+  var LOOP = 768, PAIR = 24, items = [];
+  /* The reflection leans the opposite way in local terms so it mirrors the real tilt about the waterline. */
+  function addCross(x, z, h, avenue, yaw, tiltX, tiltZ) {
+    var g = new THREE.Group();
+    var b = new THREE.Mesh(obGeo, matBody); b.scale.set(h, h, h);
+    b.rotation.order = 'YXZ'; b.rotation.set(tiltX, yaw, tiltZ);
+    var m = new THREE.Mesh(obGeo, matMirror); m.scale.set(h, -h, h);
+    m.rotation.order = 'YXZ'; m.rotation.set(-tiltX, yaw, -tiltZ);
+    g.add(b); g.add(m); g.position.set(x, 0, z);
+    scene.add(g);
+    items.push({ g: g, x: x, z: z, h: h, avenue: avenue });
+  }
+  var i, side;
+  for (i = 0; i < 32; i++) {
+    for (side = -1; side <= 1; side += 2) {
+      var hh = 11 + rand() * 8 + (i % 4 === 0 ? 8 : 0);
+      /* avenue crosses turn their faces inward toward the path */
+      addCross(side * (8 + rand() * 2.2), 20 - i * PAIR - rand() * 6, hh, true,
+        -side * (0.4 + rand() * 0.14), (rand() - 0.5) * 0.04, (rand() - 0.5) * 0.05);
+    }
+  }
+  for (i = 0; i < 80; i++) {
+    var sx = rand() < 0.5 ? -1 : 1;
+    var q = rand();
+    addCross(sx * (22 + rand() * 120), 20 - rand() * LOOP, 6 + q * q * 34, false,
+      (rand() - 0.5) * 1.4 - sx * 0.2, (rand() - 0.5) * 0.08, (rand() - 0.5) * 0.1);
+  }
+
+  /* ---------- Skeletal hands rising out of the blood ---------- */
+  function boneGeo(len, r) {
+    var prof = [[0, 0], [0.9, 0.02], [1.25, 0.07], [1.05, 0.14], [0.72, 0.3], [0.62, 0.5], [0.72, 0.7], [1.05, 0.86], [1.25, 0.93], [0.9, 0.98], [0, 1]];
+    return new THREE.LatheGeometry(prof.map(function (p) { return new THREE.Vector2(p[0] * r, p[1] * len); }), 9);
+  }
+  /* Forearm (radius and ulna), eight carpals, five metacarpals and the finger bones, at life size in metres.
+     Finger order is pinky, ring, middle, index; flexion curls toward +z, the side the palm faces. */
+  function buildHand(pose) {
+    var root = new THREE.Group(), parts = [];
+    function bone(parent, len, r, x, y, z, rx, ry, rz) {
+      var g = new THREE.Group();
+      g.position.set(x, y, z); g.rotation.set(rx, ry, rz);
+      var m = new THREE.Mesh(boneGeo(len, r));
+      g.add(m); parent.add(g); parts.push(m);
+      return g;
+    }
+    bone(root, 0.46, 0.0115, 0.013, 0, 0, 0, 0, 0.012);
+    bone(root, 0.44, 0.0105, -0.017, 0, 0.004, 0, 0, -0.012);
+    var hand = new THREE.Group(); hand.position.set(0, 0.46, 0); root.add(hand);
+    [[-0.022, 0.010], [-0.008, 0.012], [0.008, 0.012], [0.022, 0.010], [-0.026, 0.030], [-0.009, 0.032], [0.009, 0.032], [0.026, 0.030]].forEach(function (c) {
+      var m = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 8, 6));
+      m.position.set(c[0], c[1], 0); m.scale.set(1, 0.9, 0.8);
+      hand.add(m); parts.push(m);
+    });
+    var fingers = [
+      { x: -0.030, y: 0.040, mc: 0.052, tilt: 0.15, ph: [0.032, 0.018, 0.017] },
+      { x: -0.012, y: 0.042, mc: 0.057, tilt: 0.06, ph: [0.041, 0.026, 0.020] },
+      { x: 0.007, y: 0.043, mc: 0.065, tilt: -0.01, ph: [0.044, 0.027, 0.020] },
+      { x: 0.025, y: 0.042, mc: 0.068, tilt: -0.08, ph: [0.040, 0.024, 0.019] }
+    ];
+    fingers.forEach(function (f, n) {
+      var c = pose.fingers[n];
+      var mc = bone(hand, f.mc, 0.0058, f.x, f.y, 0, c[0], 0, f.tilt);
+      var p1 = bone(mc, f.ph[0], 0.0052, 0, f.mc, 0, c[1], 0, 0);
+      var p2 = bone(p1, f.ph[1], 0.0044, 0, f.ph[0], 0, c[2], 0, 0);
+      bone(p2, f.ph[2], 0.0037, 0, f.ph[1], 0, c[3], 0, 0);
+    });
+    var tm = bone(hand, 0.046, 0.0065, 0.036, 0.012, 0.006, pose.thumb[0], 0, -0.62);
+    var t1 = bone(tm, 0.034, 0.0058, 0, 0.046, 0, pose.thumb[1], 0, 0);
+    bone(t1, 0.028, 0.0048, 0, 0.034, 0, pose.thumb[2], 0, 0);
+    root.updateMatrixWorld(true);
+    return mergeGeos(parts.map(function (m) {
+      var g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(m.matrixWorld);
+      return g;
+    }));
+  }
+  var handPoses = [
+    { fingers: [[0.10, 0.45, 0.75, 0.55], [0.12, 0.55, 0.80, 0.60], [0.10, 0.50, 0.85, 0.55], [0.08, 0.40, 0.70, 0.50]], thumb: [0.50, 0.30, 0.40] },
+    { fingers: [[-0.05, 0.15, 0.20, 0.10], [-0.05, 0.10, 0.18, 0.08], [-0.04, 0.08, 0.15, 0.05], [-0.02, 0.12, 0.20, 0.10]], thumb: [0.35, 0.10, 0.15] },
+    { fingers: [[0.20, 0.95, 1.10, 0.80], [0.22, 1.00, 1.15, 0.85], [0.20, 1.05, 1.20, 0.85], [0.18, 0.95, 1.10, 0.80]], thumb: [0.60, 0.50, 0.60] }
+  ];
+  var handGeos = handPoses.map(buildHand);
+
+  function handMat(mirror) {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uFog: U.uFog, uDensity: U.uDensity, uMirror: { value: mirror } },
+      side: THREE.DoubleSide,
+      vertexShader: [
+        'varying vec3 vL; varying vec3 vW; varying vec3 vN; varying vec3 vV; varying vec3 vNW;',
+        'void main(){',
+        '  vL = position;',
+        '  vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz;',
+        '  vNW = normalize(mat3(modelMatrix) * normal);',
+        '  vN = normalize(normalMatrix * normal);',
+        '  vV = normalize(-(modelViewMatrix * vec4(position,1.0)).xyz);',
+        '  gl_Position = projectionMatrix * viewMatrix * w;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform float uTime, uDensity, uMirror; uniform vec3 uFog;',
+        'varying vec3 vL; varying vec3 vW; varying vec3 vN; varying vec3 vV; varying vec3 vNW;',
+        'float h21(vec2 q){ return fract(sin(dot(q, vec2(127.1,311.7)))*43758.5453); }',
+        'float vn(vec2 q){ vec2 i = floor(q); vec2 f = fract(q); f = f*f*(3.0-2.0*f);',
+        '  return mix(mix(h21(i), h21(i+vec2(1.0,0.0)), f.x), mix(h21(i+vec2(0.0,1.0)), h21(i+vec2(1.0,1.0)), f.x), f.y); }',
+        'void main(){',
+        '  if (uMirror < 0.5) { if (vW.y < -0.002) discard; } else { if (vW.y > 0.002) discard; }',
+        '  vec3 n = normalize(vN); vec3 v = normalize(vV);',
+        '  float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);',
+        '  float nz = vn(vL.xy*38.0 + vL.z*17.0)*0.6 + vn(vL.xz*110.0)*0.4;',
+        '  vec3 bone = mix(vec3(0.55,0.47,0.36), vec3(0.88,0.82,0.70), nz);',
+        '  float ringL = max(dot(normalize(vNW), normalize(vec3(0.0,0.2,-1.0))), 0.0);',
+        '  vec3 col = bone * (0.10 + 0.30*ndv) * vec3(1.0,0.66,0.58);',
+        '  col += bone * ringL * 0.55 * vec3(1.0,0.82,0.70);',
+        '  float rim = pow(max(1.0 - ndv, 0.0), 2.6);',
+        '  col += vec3(0.70,0.08,0.06) * rim * 0.55;',
+        '  float streak = vn(vec2((vL.x + vL.z)*240.0, vL.y*3.0));',
+        '  float coat = 1.0 - smoothstep(0.0, 0.07 + 0.20*streak, vL.y);',
+        '  float drip = step(0.82, vn(vec2((vL.x + vL.z)*300.0, vL.y*1.2))) * (1.0 - smoothstep(0.0, 0.35, vL.y));',
+        '  vec3 blood = vec3(0.12,0.005,0.010) + vec3(0.55,0.04,0.05)*pow(max(1.0 - ndv, 0.0), 3.0);',
+        '  col = mix(col, blood, clamp(coat*0.92 + drip*0.85, 0.0, 1.0));',
+        '  if (uMirror > 0.5) { col *= uMirror * exp(min(vW.y, 0.0)*0.03); }',
+        '  float dist = length(cameraPosition - vW);',
+        '  float f = 1.0 - exp(-(dist*uDensity)*(dist*uDensity));',
+        '  col = mix(col, uFog, f);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '}'
+      ].join('\n')
+    });
+  }
+  var hMatBody = handMat(0.0), hMatMirror = handMat(1.6);
+
+  /* ripples spreading from each wrist across the surface */
+  var rippleGeo = new THREE.PlaneGeometry(1, 1); rippleGeo.rotateX(-Math.PI / 2);
+  var rippleMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uDensity: U.uDensity },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: 'varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: [
+      'uniform float uTime, uDensity; varying vec2 vUv; varying vec3 vW;',
+      'void main(){',
+      '  vec2 p = (vUv - 0.5)*2.0; float r = length(p);',
+      '  if (r > 1.0) discard;',
+      '  float wave = pow(max(sin(r*14.0 - uTime*1.1), 0.0), 3.0) * smoothstep(1.0, 0.2, r);',
+      '  float men = exp(-((r - 0.16)*(r - 0.16))/0.004);',
+      '  vec3 col = vec3(0.65,0.05,0.05) * (wave*0.35 + men*0.6);',
+      '  float dist = length(cameraPosition - vW);',
+      '  float f = 1.0 - exp(-(dist*uDensity)*(dist*uDensity));',
+      '  gl_FragColor = vec4(col*(1.0 - f), 1.0);',
+      '}'
+    ].join('\n')
+  });
+
+  var hands = [];
+  function addHand(x, z, s, yaw, kind, lx, lz, flip) {
+    var g = new THREE.Group(), sx = flip ? -1 : 1;
+    var b = new THREE.Mesh(handGeos[kind], hMatBody); b.scale.set(sx * s, s, s); b.rotation.order = 'YXZ';
+    var m = new THREE.Mesh(handGeos[kind], hMatMirror); m.scale.set(sx * s, -s, s); m.rotation.order = 'YXZ';
+    var rp = new THREE.Mesh(rippleGeo, rippleMat); rp.scale.set(s * 0.7, 1, s * 0.7); rp.position.y = 0.03; rp.renderOrder = 2;
+    g.add(b); g.add(m); g.add(rp); g.position.set(x, 0, z);
+    scene.add(g);
+    hands.push({ g: g, b: b, m: m, z: z, yaw: yaw, lx: lx, lz: lz, ph: rand() * 6.28 });
+  }
+  var hi, hs;
+  for (hi = 0; hi < 10; hi++) {
+    hs = hi % 2 ? -1 : 1;
+    addHand(hs * (4.2 + rand() * 2.2), hi === 0 ? -38 : -38 - hi * 76 - rand() * 30, 4 + rand() * 3,
+      -hs * (0.5 + rand() * 0.3), Math.floor(rand() * 3), 0.10 + rand() * 0.10, hs * (0.06 + rand() * 0.08), rand() < 0.5);
+  }
+  for (hi = 0; hi < 8; hi++) {
+    hs = rand() < 0.5 ? -1 : 1;
+    addHand(hs * (16 + rand() * 60), 20 - rand() * LOOP, 11 + rand() * 11,
+      (rand() - 0.5) * 1.2 - hs * 0.3, Math.floor(rand() * 3), 0.06 + rand() * 0.08, (rand() - 0.5) * 0.1, rand() < 0.5);
+  }
+
+  /* ---------- Warm glow behind each cross where the arms meet (and its reflection) ---------- */
+  var N = items.length;
+  var lampPhase = new Float32Array(N), lampSize = new Float32Array(N);
+  for (i = 0; i < N; i++) { lampPhase[i] = rand(); lampSize[i] = 2.0 + items[i].h * 0.34; }
+  function lampPoints(intensity, order) {
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(lampSize, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(lampPhase, 1));
+    var pts = new THREE.Points(geo, new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uDensity: U.uDensity, uPx: PX, uMirror: { value: intensity } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: [
+        'attribute float aSize; attribute float aPhase;',
+        'uniform float uPx, uDensity, uMirror; varying float vA; varying float vPh;',
+        'void main(){',
+        '  vec4 mv = modelViewMatrix * vec4(position,1.0);',
+        '  float d = -mv.z;',
+        '  gl_PointSize = clamp(aSize*uPx/max(d,0.1), 2.0, 120.0);',
+        '  gl_Position = projectionMatrix * mv;',
+        '  float f = 1.0 - exp(-pow(d*uDensity, 2.0));',
+        '  vA = (1.0 - f) * smoothstep(1.0, 8.0, d) * uMirror; vPh = aPhase;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform float uTime; varying float vA; varying float vPh;',
+        'void main(){',
+        '  vec2 c = gl_PointCoord - 0.5; float r = length(c)*2.0;',
+        '  if (r > 1.0) discard;',
+        '  float core = exp(-r*r*28.0);',
+        '  float halo = pow(1.0 - r, 2.4);',
+        '  float fl = 0.82 + 0.18*sin(uTime*0.9 + vPh*6.2831);',
+        '  vec3 col = vec3(0.95,0.12,0.07)*halo*0.85 + vec3(1.0,0.5,0.38)*core*0.9;',
+        '  gl_FragColor = vec4(col*fl*vA, 1.0);',
+        '}'
+      ].join('\n')
+    }));
+    pts.frustumCulled = false; pts.renderOrder = order;
+    scene.add(pts);
+    return pts;
+  }
+  var lampsUp = lampPoints(1.0, 3), lampsDown = lampPoints(0.7, 0);
+
+  /* ---------- Embers drifting upward ---------- */
+  var EN = 1400;
+  var seedArr = new Float32Array(EN * 4);
+  for (i = 0; i < EN * 4; i++) seedArr[i] = rand();
+  function embers(flip, alpha, order) {
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EN * 3), 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seedArr, 4));
+    var pts = new THREE.Points(geo, new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uDensity: U.uDensity, uPx: PX, uCamZ: { value: 0 }, uFlip: { value: flip }, uAlpha: { value: alpha } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: [
+        'attribute vec4 aSeed;',
+        'uniform float uTime, uCamZ, uPx, uDensity, uFlip, uAlpha; varying float vA; varying float vH;',
+        'void main(){',
+        '  vec3 p;',
+        '  p.x = (aSeed.x - 0.5)*130.0 + sin(uTime*0.3 + aSeed.z*40.0)*2.5;',
+        '  p.y = mod(aSeed.y*36.0 + uTime*(0.35 + aSeed.w*0.7), 36.0);',
+        '  p.z = uCamZ - 190.0 + mod(aSeed.z*220.0 - uCamZ, 220.0);',
+        '  float fadeY = smoothstep(0.0, 4.0, p.y) * (1.0 - smoothstep(24.0, 36.0, p.y));',
+        '  p.y *= uFlip;',
+        '  vec4 mv = viewMatrix * vec4(p,1.0);',
+        '  float d = -mv.z;',
+        '  gl_PointSize = clamp((0.07 + aSeed.w*0.17)*uPx/max(d,0.1), 1.6, 26.0);',
+        '  float f = 1.0 - exp(-pow(d*uDensity, 2.0));',
+        '  vA = uAlpha * fadeY * (1.0 - f) * smoothstep(1.5, 6.0, d) * (0.5 + 0.5*sin(uTime*1.7 + aSeed.x*90.0));',
+        '  vH = aSeed.w;',
+        '  gl_Position = projectionMatrix * mv;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'varying float vA; varying float vH;',
+        'void main(){',
+        '  vec2 c = gl_PointCoord - 0.5; float r = length(c)*2.0;',
+        '  if (r > 1.0) discard;',
+        '  float g = pow(1.0 - r, 2.0);',
+        '  vec3 col = mix(vec3(1.0,0.28,0.12), vec3(0.95,0.70,0.62), step(0.8, vH));',
+        '  gl_FragColor = vec4(col * g * vA, 1.0);',
+        '}'
+      ].join('\n')
+    }));
+    pts.frustumCulled = false; pts.renderOrder = order;
+    scene.add(pts);
+    return pts;
+  }
+  var embersUp = embers(1.0, 0.9, 3), embersDown = embers(-1.0, 0.5, 0);
+
+  /* ---------- The ring on the horizon, with its reflection ---------- */
+  var ringMat = function (mirror) {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uMirror: { value: mirror } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: 'varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: [
+        'uniform float uTime, uMirror; varying vec2 vUv; varying vec3 vW;',
+        'void main(){',
+        '  if (uMirror < 0.5) { if (vW.y < 0.0) discard; } else { if (vW.y > 0.0) discard; }',
+        '  vec2 p = (vUv - 0.5)*2.0; float r = length(p); float a = atan(p.y, p.x);',
+        '  float R = 0.714; float d = r - R;',
+        '  float core = exp(-(d/0.0035)*(d/0.0035));',
+        '  float halo = exp(-(d/0.04)*(d/0.04))*0.5 + exp(-(d/0.16)*(d/0.16))*0.18;',
+        '  float u2 = (r - R*0.86)/0.0018; float r2 = exp(-u2*u2)*0.6;',
+        '  float u3 = (r - R*0.72)/0.0012; float r3 = exp(-u3*u3)*0.4;',
+        '  float seg = fract(a/6.2831853*180.0);',
+        '  float tick = (1.0 - smoothstep(0.0, 0.12, abs(seg - 0.5))) * step(R*0.925, r) * step(r, R*0.955);',
+        '  float seg10 = fract(a/6.2831853*18.0);',
+        '  float tickL = (1.0 - smoothstep(0.0, 0.06, abs(seg10 - 0.5))) * step(R*0.90, r) * step(r, R*0.955);',
+        '  float arc = pow(0.5 + 0.5*cos(a - uTime*0.15), 14.0);',
+        '  float inner = smoothstep(R, 0.0, r) * 0.05;',
+        '  vec3 cream = vec3(1.0,0.88,0.78), amber = vec3(1.0,0.20,0.10), cyan = vec3(0.95,0.42,0.42);',
+        '  vec3 col = core*cream*(1.3 + arc*1.4) + halo*amber*0.7 + (r2 + r3)*cyan*0.7 + (tick*0.4 + tickL*0.7)*cyan*0.6 + inner*cyan;',
+        '  col *= (uMirror > 0.5 ? 1.1 : 1.0);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '}'
+      ].join('\n')
+    });
+  };
+  var ringGeo = new THREE.PlaneGeometry(420, 420);
+  var ringUp = new THREE.Mesh(ringGeo, ringMat(0.0)); ringUp.renderOrder = 3; ringUp.frustumCulled = false;
+  scene.add(ringUp); /* the ring's reflection is computed in the blood shader, where the swell can bend it */
+
+  /* ---------- Sound (optional, starts only on the button) ---------- */
+  var audio = null, soundOn = false, sndBtn = document.getElementById('snd');
+  function startAudio() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    var ctx = new AC();
+    var master = ctx.createGain(); master.gain.value = 0; master.connect(ctx.destination);
+    var lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 650; lp.connect(master);
+    [55, 82.41, 110, 164.81].forEach(function (f, k) {
+      var o = ctx.createOscillator(); o.type = k % 2 ? 'sine' : 'triangle';
+      o.frequency.value = f; o.detune.value = (k - 1.5) * 6;
+      var g = ctx.createGain(); g.gain.value = 0.11 / (k + 1);
+      o.connect(g); g.connect(lp); o.start();
+    });
+    var lfo = ctx.createOscillator(); lfo.frequency.value = 0.05;
+    var lg = ctx.createGain(); lg.gain.value = 260; lfo.connect(lg); lg.connect(lp.frequency); lfo.start();
+    var bus = ctx.createGain(); bus.gain.value = 0.5;
+    var dly = ctx.createDelay(1.5); dly.delayTime.value = 0.46;
+    var fb = ctx.createGain(); fb.gain.value = 0.42;
+    var dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 1800;
+    bus.connect(master); bus.connect(dly); dly.connect(dlp); dlp.connect(fb); fb.connect(dly); dlp.connect(master);
+    var notes = [293.66, 329.63, 392.0, 440.0, 493.88, 587.33, 659.25];
+    function chime() {
+      if (soundOn) {
+        var o = ctx.createOscillator(); o.type = 'sine';
+        o.frequency.value = notes[Math.floor(Math.random() * notes.length)];
+        var g = ctx.createGain(), t0 = ctx.currentTime;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.16, t0 + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 4.2);
+        o.connect(g); g.connect(bus); o.start(t0); o.stop(t0 + 4.4);
+      }
+      setTimeout(chime, 2600 + Math.random() * 5200);
+    }
+    chime();
+    return { ctx: ctx, master: master };
+  }
+  sndBtn.addEventListener('click', function () {
+    try {
+      if (!audio) audio = startAudio();
+      if (!audio) return;
+      soundOn = !soundOn;
+      if (audio.ctx.resume) audio.ctx.resume();
+      var t = audio.ctx.currentTime;
+      audio.master.gain.cancelScheduledValues(t);
+      audio.master.gain.setTargetAtTime(soundOn ? 0.55 : 0.0, t, 0.6);
+      sndBtn.textContent = soundOn ? 'Sound on' : 'Sound off';
+      sndBtn.setAttribute('aria-pressed', String(soundOn));
+    } catch (e) { /* audio unavailable */ }
+  });
+
+  /* ---------- Input ---------- */
+  var tx = 0, ty = 0, cx = 0, cy = 0, hold = false, fast = false, paused = false;
+  window.addEventListener('pointermove', function (e) { tx = (e.clientX / window.innerWidth - 0.5) * 2; ty = (e.clientY / window.innerHeight - 0.5) * 2; });
+  window.addEventListener('pointerdown', function (e) { if (e.target.closest && e.target.closest('button')) return; hold = true; });
+  ['pointerup', 'pointercancel', 'blur'].forEach(function (n) { window.addEventListener(n, function () { hold = false; fast = false; }); });
+  window.addEventListener('keydown', function (e) {
+    if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { paused = !paused; e.preventDefault(); }
+    if (e.key === 'Shift') fast = true;
+  });
+  window.addEventListener('keyup', function (e) { if (e.key === 'Shift') fast = false; });
+
+  function resize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.fov = (w / h < 0.8) ? 74 : 62;
+    camera.updateProjectionMatrix();
+    PX.value = renderer.domElement.height / (2 * Math.tan(camera.fov * Math.PI / 360));
+  }
+  window.addEventListener('resize', resize); resize();
+
+  /* ---------- Loop ---------- */
+  var camZ = 0, walked = 0, cur = 0, last = performance.now();
+  var upPos = lampsUp.geometry.attributes.position, dnPos = lampsDown.geometry.attributes.position;
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min((now - last) / 1000, 0.05); last = now;
+    var t = now / 1000; U.uTime.value = t;
+    var base = reduce ? 3 : 7, rush = reduce ? 6 : 20;
+    var target = paused ? 0 : ((hold || fast) ? rush : base);
+    cur += (target - cur) * Math.min(1, dt * 1.8);
+    camZ -= cur * dt; walked += cur * dt;
+    cx += (tx - cx) * Math.min(1, dt * 3); cy += (ty - cy) * Math.min(1, dt * 3);
+    var sway = reduce ? 0 : 1;
+    var bob = Math.sin(walked * 1.1) * 0.035 * sway * (cur / 7);
+    camera.position.set(Math.sin(t * 0.17) * 0.6 * sway + cx * 0.4, 1.7 + bob, camZ);
+    camera.rotation.set(0.11 - cy * 0.05 + bob * 0.4, -cx * 0.14 + Math.sin(t * 0.11) * 0.02 * sway, -cx * 0.02, 'YXZ');
+
+    sky.position.copy(camera.position);
+    water.position.set(camera.position.x, -0.02, camera.position.z);
+    causeway.position.z = camZ - 700;
+
+    for (var k = 0; k < items.length; k++) {
+      var it = items[k];
+      if (it.z > camZ + 25) it.z -= LOOP;
+      it.g.position.z = it.z;
+      upPos.setXYZ(k, it.x, it.h * 0.72, it.z);
+      dnPos.setXYZ(k, it.x, -it.h * 0.72, it.z);
+    }
+    upPos.needsUpdate = true; dnPos.needsUpdate = true;
+
+    for (var hk = 0; hk < hands.length; hk++) {
+      var hd = hands[hk];
+      if (hd.z > camZ + 25) hd.z -= LOOP;
+      hd.g.position.z = hd.z;
+      var hsw = Math.sin(t * 0.4 + hd.ph) * 0.02 * sway;
+      hd.b.rotation.set(hd.lx + hsw * 0.5, hd.yaw, hd.lz + hsw);
+      hd.m.rotation.set(-(hd.lx + hsw * 0.5), hd.yaw, -(hd.lz + hsw));
+    }
+
+    embersUp.material.uniforms.uCamZ.value = camZ;
+    embersDown.material.uniforms.uCamZ.value = camZ;
+
+    var rz = camZ - RING_DIST + Math.sin(t * 0.03) * 26;
+    ringUp.position.set(0, RING_Y, rz);
+    water.material.uniforms.uRing.value.set(0, RING_Y, rz);
+
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(function (n) { last = n; frame(n); });
+})();
+</script>
+
+</body></html>
